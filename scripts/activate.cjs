@@ -16,6 +16,8 @@ const cmdImpls = [];
 const views = [];
 const configListeners = [];
 const messages = [];
+/** Query strings passed to workbench.action.openSettings. */
+const openedSettings = [];
 const config = {
   model: 'claude-sonnet-5-5',
   baseUrl: 'https://api.anthropic.com',
@@ -61,6 +63,10 @@ const vscode = {
     },
     executeCommand: async (id, ...args) => {
       if (id === 'vscode.diff') return undefined;
+      if (id === 'workbench.action.openSettings') {
+        openedSettings.push(args[0]);
+        return undefined;
+      }
       const c = cmdImpls.find((x) => x.id === id);
       return c ? c.fn(...args) : undefined;
     }
@@ -123,10 +129,16 @@ async function main() {
 
   const ids = cmdImpls.map((c) => c.id).sort();
   check(
-    'all five commands are registered',
-    ['orcaDev.clearApiKey', 'orcaDev.chooseModel', 'orcaDev.newSession', 'orcaDev.setApiKey', 'orcaDev.stop'].every((id) =>
-      ids.includes(id)
-    ),
+    'all seven commands are registered',
+    [
+      'orcaDev.chooseModel',
+      'orcaDev.clearApiKey',
+      'orcaDev.newSession',
+      'orcaDev.openPermissions',
+      'orcaDev.openPricing',
+      'orcaDev.setApiKey',
+      'orcaDev.stop'
+    ].every((id) => ids.includes(id)),
     ids.join(',')
   );
   check('views provider registered', views.length === 1 && views[0].id === 'orcaDev.chat', views.map((v) => v.id).join(','));
@@ -169,6 +181,14 @@ async function main() {
 
   await vscode.commands.executeCommand('orcaDev.stop');
   check('stop does not throw', true);
+
+  await vscode.commands.executeCommand('orcaDev.openPermissions');
+  await vscode.commands.executeCommand('orcaDev.openPricing');
+  check(
+    'openPermissions / openPricing jump to the right settings',
+    openedSettings.includes('orcaDev.permissions') && openedSettings.includes('orcaDev.pricing'),
+    openedSettings.join(',')
+  );
 
   stub.inputBox = async () => 'sk-ant-api03-abcdefghijklmnop';
   await vscode.commands.executeCommand('orcaDev.setApiKey');

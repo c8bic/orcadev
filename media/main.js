@@ -33,6 +33,21 @@ function setStatus(text) {
   statusEl.textContent = text;
 }
 
+function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v < 1000) return String(v);
+  if (v < 1e6) return (v / 1000).toFixed(v < 10000 ? 2 : 1) + 'k';
+  return (v / 1e6).toFixed(2) + 'M';
+}
+
+function fmtUsd(v) {
+  const n = Number(v) || 0;
+  if (n <= 0) return '$0';
+  if (n < 0.01) return '$' + n.toFixed(5);
+  if (n < 1) return '$' + n.toFixed(4);
+  return '$' + n.toFixed(2);
+}
+
 function scrollDown() {
   logEl.scrollTop = logEl.scrollHeight;
 }
@@ -95,6 +110,14 @@ function addError(text) {
   scrollDown();
 }
 
+/** Small inline note: policy decisions, retries, saved rules. */
+function addNotice(text, kind) {
+  if (!text) return;
+  const node = el('div', kind === 'warn' ? 'notice notice-warn' : 'notice', text);
+  logEl.appendChild(node);
+  scrollDown();
+}
+
 function addHint() {
   const wrap = el('div', 'hint');
   wrap.appendChild(document.createTextNode('No API key yet. Run the command: '));
@@ -144,21 +167,28 @@ function finishTool(id, ok, text) {
 function addApproval(m) {
   const wrap = el('div', 'approval');
   wrap.appendChild(el('div', 'title', m.title));
-  wrap.appendChild(el('div', 'detail', m.detail));
-  if (m.hasDiff) wrap.appendChild(el('div', 'detail', 'diff opened in the editor'));
+  if (m.detail) wrap.appendChild(el('div', 'detail', m.detail));
+  if (m.preview) {
+    const pre = el('pre', 'pre preview', m.preview);
+    wrap.appendChild(pre);
+  }
+  if (m.hasDiff) wrap.appendChild(el('div', 'detail', 'full diff opened in the editor'));
 
   const actions = el('div', 'actions');
-  const decide = (label, cls, decision) => {
+  const decide = (label, cls, decision, grant) => {
     const b = el('button', cls, label);
     b.addEventListener('click', () => {
-      post({ type: 'approval', id: m.id, decision });
+      post({ type: 'approval', id: m.id, decision, grant });
       actions.remove();
-      wrap.appendChild(el('div', 'detail', decision === 'deny' ? 'denied' : 'allowed'));
+      wrap.appendChild(el('div', 'detail', decision === 'deny' ? 'declined' : 'approved'));
     });
     return b;
   };
-  actions.appendChild(decide('Allow', 'primary', 'allow'));
-  actions.appendChild(decide('Always this session', 'ghost', 'allow_all'));
+  actions.appendChild(decide('Allow once', 'primary', 'allow'));
+  (Array.isArray(m.grants) ? m.grants : []).forEach((label, index) => {
+    actions.appendChild(decide(label, 'ghost', 'allow_grant', index));
+  });
+  actions.appendChild(decide('Allow for this chat', 'ghost', 'allow_session'));
   actions.appendChild(decide('Deny', 'danger', 'deny'));
   wrap.appendChild(actions);
   logEl.appendChild(wrap);
@@ -207,9 +237,39 @@ window.addEventListener('message', (event) => {
     case 'usage': {
       const u = m.usage || {};
       const extra = m.stopReason === 'max_tokens' ? ' · cut off at max_tokens' : '';
-      setStatus(`step ${m.step} · in ${u.input_tokens || 0} · out ${u.output_tokens || 0}${extra}`);
+      const spent = m.cost && m.cost.usd > 0 ? ` · ${fmtUsd(m.cost.usd)}` : '';
+      const total = m.totals ? ` · session ${fmtUsd(m.totals.usd)} / ${fmtTokens(m.totals.input + m.totals.output)} tok` : '';
+      setStatus(`step ${m.step} · in ${fmtTokens(u.input_tokens)} · out ${fmtTokens(u.output_tokens)}${spent}${total}${extra}`);
       break;
     }
+
+    case 'retry':
+      setStatus(`retrying ${m.attempt}/${m.of} in ${Math.round((m.waitMs || 0) / 100) / 10}s...`);
+      addNotice(`Provider was busy (${m.reason}). Retry ${m.attempt}/${m.of}.`, 'warn');
+      break;
+
+    case 'tool_denied': {
+      const card = toolCards.get(m.id);
+      if (card) {
+        card.state.textContent = 'DENIED';
+        card.state.className = 'state state-warn';
+      }
+      addNotice(
+        m.reason === 'declined'
+          ? 'You declined this call.'
+          : `Blocked by the permission policy: ${m.reason}`,
+        'warn'
+      );
+      break;
+    }
+
+    case 'tool_allowed':
+      addNotice(`Auto-approved by rule: ${m.reason}`, 'muted');
+      break;
+
+    case 'notice':
+      addNotice(m.text, 'muted');
+      break;
 
     case 'done':
       if (assistant) renderRich(assistant.bubble, assistant.raw);

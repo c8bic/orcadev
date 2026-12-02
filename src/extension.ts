@@ -2,6 +2,7 @@
 import * as vscode from 'vscode';
 import { ChatView, Auth } from './chatView';
 import { listModels } from './client';
+import { killAllProcesses } from './tools';
 
 const CREDENTIAL_KEY = 'orcaDev.credential';
 let chatView: ChatView | undefined;
@@ -86,6 +87,14 @@ export function activate(context: vscode.ExtensionContext): void {
     void vscode.window.showInformationMessage(`OrcaDev: model ${pick}`);
   });
 
+  cmd('orcaDev.openPermissions', async () => {
+    await vscode.commands.executeCommand('workbench.action.openSettings', 'orcaDev.permissions');
+  });
+
+  cmd('orcaDev.openPricing', async () => {
+    await vscode.commands.executeCommand('workbench.action.openSettings', 'orcaDev.pricing');
+  });
+
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('orcaDev')) void chatView?.refresh();
@@ -94,5 +103,6 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-  // nothing to dispose manually: everything lives in context.subscriptions
+  // The agent loop is stopped through the view; child processes must not outlive it.
+  killAllProcesses();
 }

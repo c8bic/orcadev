@@ -6,10 +6,26 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { Agent } from './agent';
 import { createClient } from './client';
 import { buildSystemPrompt } from './prompt';
-import { ApprovalRequest, DiffPreview, ToolHost } from './tools';
+import { ApprovalRequest, ApprovalAnswer, DiffPreview, PermissionGrantOption, ToolHost } from './tools';
+import { PermissionAction, PermissionPolicy, PermissionRule, parseRules } from './permissions';
+import { PriceTable, parsePrices } from './cost';
 
 export interface Auth {
   apiKey?: string;
+}
+
+/** Never worth spending prompt tokens on. */
+const CONTEXT_EXCLUDE =
+  '**/{node_modules,.git,dist,out,build,.next,.venv,venv,__pycache__,.vscode-test,coverage,.cache}/**';
+
+/** First lines of the unified diff, small enough for the panel card. */
+function previewOf(diff?: DiffPreview): string | undefined {
+  if (!diff) return undefined;
+  const text = diff.unified ?? '';
+  if (!text) return '(no textual difference)';
+  const lines = text.split(/\r?\n/);
+  const head = lines.slice(0, 40).join('\n');
+  return lines.length > 40 ? `${head}\n... +${lines.length - 40} more lines (open the diff)` : head;
 }
 
 export class ChatView implements vscode.WebviewViewProvider, ToolHost {
@@ -18,8 +34,14 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
   private view?: vscode.WebviewView;
   private client?: Anthropic;
   private agent?: Agent;
-  private pending = new Map<string, (ok: boolean) => void>();
+  private pending = new Map<string, (answer: ApprovalAnswer) => void>();
+  private pendingReq = new Map<string, ApprovalRequest>();
+  /** Session-wide "allow everything"; cleared at the start of every message. */
   private approveAll = false;
+  /** Short file list the system prompt is built from (see orcaDev.contextFiles). */
+  private contextSnapshot: string[] = [];
+  /** Config problems are reported once per change, not once per agent step. */
+  private readonly warned = new Set<string>();
 
   constructor(
     private readonly ctx: vscode.ExtensionContext,
@@ -36,6 +58,11 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
     };
     view.webview.html = this.html(view.webview);
     view.webview.onDidReceiveMessage((m) => void this.onMessage(m));
+    // A closed panel can never answer a prompt, so nothing may stay waiting.
+    view.onDidDispose(() => {
+      if (this.view === view) this.view = undefined;
+      this.settlePending('panel closed');
+    });
     void this.refresh(true);
   }
 
@@ -59,17 +86,31 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
         (msg) => this.post(msg)
       );
     }
+    // Settings were re-read: let previously reported problems be reported again.
+    this.warned.clear();
+    this.contextSnapshot = await this.snapshotFiles(cfg.get<number>('contextFiles') ?? 40);
     this.post({ type: 'init', model, hasCredential: !!auth.apiKey });
   }
 
   newSession(): void {
     this.agent?.reset();
     this.approveAll = false;
+    // The panel drops the cards on reset, so unanswered prompts must fail closed.
+    this.settlePending('new session');
     this.post({ type: 'reset' });
   }
 
   stop(): void {
     this.agent?.stop();
+    // An open approval prompt must not leave the loop hanging.
+    this.settlePending('stopped');
+  }
+
+  /** Answers every open approval with "no" and forgets them. */
+  private settlePending(reason: string): void {
+    for (const resolve of this.pending.values()) resolve({ allow: false, reason });
+    this.pending.clear();
+    this.pendingReq.clear();
   }
 
   // ---------- ToolHost ----------
@@ -83,24 +124,91 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
     return vscode.workspace.getConfiguration('orcaDev').get<string>('proxy') || undefined;
   }
 
-  approve = async (req: ApprovalRequest): Promise<boolean> => {
-    if (this.approveAll) return true;
-    if (vscode.workspace.getConfiguration('orcaDev').get<boolean>('autoApprove')) return true;
+  /** Lets run_command and web_fetch react to Stop immediately. */
+  signal(): AbortSignal | undefined {
+    return this.agent?.toolSignal;
+  }
+
+  /** Configuration is re-read on every step, so a repeated complaint is noise. */
+  private warnOnce(text: string): void {
+    if (this.warned.has(text)) return;
+    this.warned.add(text);
+    this.post({ type: 'notice', text });
+  }
+
+  /** Short, sorted file list for the system prompt; failures are not fatal. */
+  private async snapshotFiles(limit: number): Promise<string[]> {
+    if (!limit || limit <= 0) return [];
+    const root = this.root();
+    try {
+      const found = await vscode.workspace.findFiles('**/*', CONTEXT_EXCLUDE, limit);
+      return found
+        .map((uri) => path.relative(root, uri.fsPath).split(path.sep).join('/'))
+        .filter((rel) => !!rel && !rel.startsWith('..'))
+        .sort();
+    } catch {
+      return [];
+    }
+  }
+
+  /** The policy the agent consults before every mutating call. */
+  policy(): PermissionPolicy {
+    const cfg = vscode.workspace.getConfiguration('orcaDev');
+    const raw = String(cfg.get<string>('permissions.default') || 'ask');
+    const action: PermissionAction = raw === 'allow' || raw === 'deny' ? raw : 'ask';
+    const { rules, errors } = parseRules(cfg.get('permissions.rules'));
+    if (errors.length) this.warnOnce(`Permission rules: ${errors.join('; ')}`);
+    // autoApprove stays supported, but only as one explicit blanket allow.
+    const blanket = cfg.get<boolean>('autoApprove') === true;
+    return { default: blanket ? 'allow' : action, rules };
+  }
+
+  pricing(): PriceTable {
+    const { table, errors } = parsePrices(vscode.workspace.getConfiguration('orcaDev').get('pricing'));
+    if (errors.length) this.warnOnce(`Pricing: ${errors.join('; ')}`);
+    return table;
+  }
+
+  approve = async (req: ApprovalRequest): Promise<ApprovalAnswer> => {
+    if (this.approveAll) return { allow: true };
+    if (vscode.workspace.getConfiguration('orcaDev').get<boolean>('autoApprove') === true) return { allow: true };
+    // Nothing can answer without a panel: fail closed instead of waiting forever.
+    if (!this.view) return { allow: false, reason: 'the OrcaDev panel is closed' };
 
     if (req.diff) void this.showDiff(this.ctx, req.diff);
 
-    return await new Promise<boolean>((resolve) => {
+    return await new Promise<ApprovalAnswer>((resolve) => {
       this.pending.set(req.id, resolve);
+      this.pendingReq.set(req.id, req);
       this.post({
         type: 'approval',
         id: req.id,
         tool: req.tool,
         title: req.title,
         detail: req.detail,
-        hasDiff: !!req.diff
+        hasDiff: !!req.diff,
+        preview: previewOf(req.diff),
+        grants: (req.grants ?? []).map((g: PermissionGrantOption) => g.label)
       });
     });
   };
+
+  /** Writes a one-click grant into settings so the next call is not asked again. */
+  private async persistRule(rule: PermissionRule): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('orcaDev');
+    const current = cfg.get<any[]>('permissions.rules');
+    const list = Array.isArray(current) ? current : [];
+    const next = [...list, { tool: rule.tool, match: rule.match, action: rule.action, note: rule.note }];
+    const target = vscode.workspace.workspaceFolders?.length
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
+    try {
+      await cfg.update('permissions.rules', next, target);
+      this.post({ type: 'notice', text: `Saved permission rule: ${rule.note ?? rule.tool}` });
+    } catch (e: any) {
+      this.post({ type: 'notice', text: `Could not save the permission rule: ${e?.message ?? e}` });
+    }
+  }
 
   // ---------- internals ----------
 
@@ -110,10 +218,15 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
       model: cfg.get<string>('model') || 'claude-sonnet-5-5',
       maxTokens: cfg.get<number>('maxTokens') || 8192,
       maxSteps: cfg.get<number>('maxSteps') || 25,
+      maxRetries:
+        typeof cfg.get<number>('maxRetries') === 'number' ? (cfg.get<number>('maxRetries') as number) : 2,
+      policy: this.policy(),
+      pricing: this.pricing(),
       system: buildSystemPrompt(
         cfg.get<string>('systemPrompt') || '',
         this.root(),
-        vscode.workspace.workspaceFolders?.[0]?.name || ''
+        vscode.workspace.workspaceFolders?.[0]?.name || '',
+        this.contextSnapshot
       )
     };
   }
@@ -149,12 +262,25 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
         break;
 
       case 'approval': {
-        const resolve = this.pending.get(String(m.id));
-        if (resolve) {
-          this.pending.delete(String(m.id));
-          const ok = m.decision === 'allow' || m.decision === 'allow_all';
-          if (m.decision === 'allow_all') this.approveAll = true;
-          resolve(ok);
+        const id = String(m.id);
+        const resolve = this.pending.get(id);
+        const req = this.pendingReq.get(id);
+        if (!resolve) break;
+        this.pending.delete(id);
+        this.pendingReq.delete(id);
+
+        const decision = String(m.decision ?? 'deny');
+        if (decision === 'allow') {
+          resolve({ allow: true });
+        } else if (decision === 'allow_session') {
+          this.approveAll = true;
+          resolve({ allow: true });
+        } else if (decision === 'allow_grant') {
+          const grant = req?.grants?.[Number(m.grant ?? 0)];
+          if (grant) await this.persistRule(grant.rule);
+          resolve({ allow: true });
+        } else {
+          resolve({ allow: false, reason: m.reason ? String(m.reason) : undefined });
         }
         break;
       }

@@ -225,3 +225,32 @@ button.send:disabled { opacity: 0.5; cursor: default; }
 
 .hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .hint code { font-family: var(--mono); color: var(--accent); }
+
+/* --- permission decisions, diff previews, retries --- */
+
+.tool-head .state-warn { color: #d0a24c; }
+
+.approval .preview {
+  margin: 6px 0 0;
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.notice {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  border-left: 2px solid var(--muted);
+  padding: 1px 0 1px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.notice-warn {
+  color: #d0a24c;
+  border-left-color: #d0a24c;
+}
+

@@ -2,7 +2,7 @@
   "name": "orcadev",
   "displayName": "OrcaDev",
   "description": "AI coding agent panel for VS Code: streaming chat, file and shell tools, diff previews and per-action approvals. Bring your own Anthropic API key.",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "publisher": "poseidon-05",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/PoSeIDoN-05/orcadev.git" },
@@ -44,7 +44,9 @@
       { "command": "orcaDev.stop", "title": "OrcaDev: Stop", "icon": "$(debug-stop)" },
       { "command": "orcaDev.chooseModel", "title": "OrcaDev: Choose Model" },
       { "command": "orcaDev.setApiKey", "title": "OrcaDev: Set API Key" },
-      { "command": "orcaDev.clearApiKey", "title": "OrcaDev: Remove Stored API Key" }
+      { "command": "orcaDev.clearApiKey", "title": "OrcaDev: Remove Stored API Key" },
+      { "command": "orcaDev.openPermissions", "title": "OrcaDev: Edit Permission Rules" },
+      { "command": "orcaDev.openPricing", "title": "OrcaDev: Edit Model Pricing" }
     ],
     "menus": {
       "view/title": [
@@ -88,7 +90,56 @@
         "orcaDev.autoApprove": {
           "type": "boolean",
           "default": false,
-          "description": "Do not ask for confirmation before tools run. Warning: this lets the agent run shell commands without asking."
+          "description": "Shorthand for permissions.default = allow. Turns off every approval prompt, including shell commands."
+        },
+        "orcaDev.permissions.default": {
+          "type": "string",
+          "enum": ["allow", "ask", "deny"],
+          "enumDescriptions": [
+            "Run tools without asking (still logged).",
+            "Ask before every tool that changes disk, runs a process or opens a socket. Unlisted calls land here.",
+            "Refuse every unlisted action; only explicit allow rules get through."
+          ],
+          "default": "ask",
+          "markdownDescription": "What happens to a tool call that matches no rule. Defaults to **ask**: an unlisted tool is never allowed silently."
+        },
+        "orcaDev.permissions.rules": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "Ordered rules: `{ \"tool\": \"edit_file\", \"match\": { \"path\": \"^src/\" }, \"action\": \"allow\" }`.\n\nEvaluation: any `deny` wins, then the first `allow` that matches, otherwise `permissions.default`. `tool` accepts `*`; `match` values are regular expressions tested against the tool argument of the same name.",
+          "items": {
+            "type": "object",
+            "required": ["tool", "action"],
+            "properties": {
+              "tool": { "type": "string", "description": "Tool name or * for all tools." },
+              "action": { "type": "string", "enum": ["allow", "ask", "deny"] },
+              "match": {
+                "type": "object",
+                "description": "Argument name to regular expression. All entries must match.",
+                "additionalProperties": { "type": "string" }
+              },
+              "note": { "type": "string", "description": "Why this rule exists; shown in the panel." }
+            }
+          }
+        },
+        "orcaDev.pricing": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "USD per million tokens: `{ \"claude-sonnet-5-5\": { \"input\": 3, \"output\": 15 } }`. Lookup is exact model id, then the longest matching prefix, then `*`. Leave empty to hide cost instead of guessing.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "input": { "type": "number" },
+              "output": { "type": "number" },
+              "cacheRead": { "type": "number" },
+              "cacheWrite": { "type": "number" }
+            }
+          }
+        },
+        "orcaDev.maxRetries": {
+          "type": "number",
+          "default": 2,
+          "description": "Extra attempts for 429/5xx/overloaded responses before the error is shown. Backoff is exponential."
         },
         "orcaDev.systemPrompt": {
           "type": "string",
@@ -101,10 +152,12 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "smoke": "node node_modules\\esbuild\\bin\\esbuild scripts\\smoke.ts --bundle --platform=node --format=cjs --outfile=dist-test\\smoke.cjs --log-level=warning && node dist-test\\smoke.cjs",
     "e2e": "node node_modules\\esbuild\\bin\\esbuild scripts\\e2e.ts --bundle --platform=node --format=cjs --outfile=dist-test\\e2e.cjs --log-level=warning && node dist-test\\e2e.cjs",
+    "ssrf": "node node_modules\\esbuild\\bin\\esbuild scripts\\ssrf.ts --bundle --platform=node --format=cjs --outfile=dist-test\\ssrf.cjs --log-level=warning && node dist-test\\ssrf.cjs",
     "activate": "node esbuild.mjs && node scripts/activate.cjs",
+    "approvals": "node node_modules\\esbuild\\bin\\esbuild scripts\\approvals.ts --bundle --platform=node --format=cjs --outfile=dist-test\\approvals.cjs --log-level=warning && node dist-test\\approvals.cjs",
     "package": "node esbuild.mjs && node node_modules\\@vscode\\vsce\\vsce package --no-dependencies"
   },
   "dependencies": {

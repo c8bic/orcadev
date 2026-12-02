@@ -8,6 +8,8 @@ import type { AddressInfo } from 'net';
 import { Agent } from '../src/agent';
 import { createClient } from '../src/client';
 import { ToolHost } from '../src/tools';
+import type { PermissionPolicy } from '../src/permissions';
+import type { PriceTable } from '../src/cost';
 
 const root = process.env.E2E_ROOT || process.cwd();
 const MODEL = 'claude-sonnet-5-5';
@@ -122,12 +124,32 @@ function startMock(handler: (body: any, index: number, res: http.ServerResponse)
   });
 }
 
-function makeAgent(port: number, maxSteps: number, sink: any[]): Agent {
-  const host: ToolHost = { root: () => root, approve: async () => true, proxy: () => undefined };
+interface AgentOpts {
+  policy?: PermissionPolicy;
+  approve?: ToolHost['approve'];
+  maxRetries?: number;
+  pricing?: PriceTable;
+}
+
+function makeAgent(port: number, maxSteps: number, sink: any[], opts: AgentOpts = {}): Agent {
+  const host: ToolHost = {
+    root: () => root,
+    approve: opts.approve ?? (async () => ({ allow: true })),
+    proxy: () => undefined
+  };
+  const pricing: PriceTable = opts.pricing ?? { [MODEL]: { input: 3, output: 15 } };
   return new Agent(
     () => createClient({ apiKey: 'sk-ant-mock', baseURL: `http://127.0.0.1:${port}` }),
     host,
-    () => ({ model: MODEL, maxTokens: 256, maxSteps, system: 'mock system prompt' }),
+    () => ({
+      model: MODEL,
+      maxTokens: 256,
+      maxSteps,
+      system: 'mock system prompt',
+      policy: opts.policy ?? { default: 'allow' as const, rules: [] },
+      pricing,
+      maxRetries: opts.maxRetries ?? 0
+    }),
     (m) => sink.push(m)
   );
 }
@@ -163,6 +185,12 @@ async function main(): Promise<void> {
   check('usage reported per step', usage1.length === 2 && !!usage1[0].usage?.input_tokens, `steps=${usage1.length}`);
   check('cycle finished without errors', errors1.length === 0, errors1.map((e) => e.text).join('; '));
   check('two API calls in the loop', mock1.bodies.length === 2, `${mock1.bodies.length} calls`);
+  const done1 = events1.find((e) => e.type === 'done');
+  check(
+    'cost is metered per step and in totals',
+    usage1[0]?.cost?.usd > 0 && done1?.totals?.usd > 0 && done1.totals.input >= 42,
+    `step=${usage1[0]?.cost?.usd} total=${done1?.totals?.usd}`
+  );
 
   const second = mock1.bodies[1] ?? {};
   const roles = (second.messages ?? []).map((m: any) => m.role).join(',');
@@ -176,10 +204,27 @@ async function main(): Promise<void> {
       String(resultBlock?.content).includes('orcadev'),
     `${roles} | ${String(resultBlock?.content ?? '').split('\n')[0]}`
   );
+  const toolNames = (second.tools ?? []).map((t: any) => t.name);
+  const wanted = [
+    'read_file',
+    'list_dir',
+    'glob',
+    'grep',
+    'search_codebase',
+    'edit_file',
+    'multi_edit',
+    'write_file',
+    'todo_write',
+    'run_command',
+    'bash_output',
+    'web_fetch'
+  ];
   check(
-    'system prompt and tools are on the wire',
-    typeof second.system === 'string' && Array.isArray(second.tools) && second.tools.length >= 5,
-    `${(second.tools ?? []).length} tools`
+    'system prompt and the twelve tools are on the wire',
+    typeof second.system === 'string' &&
+      toolNames.length === 12 &&
+      wanted.every((n) => toolNames.includes(n)),
+    toolNames.join(',')
   );
   await mock1.close();
 
@@ -224,6 +269,71 @@ async function main(): Promise<void> {
   const err4 = events4.filter((e) => e.type === 'error').map((e) => e.text).join('; ');
   check('maxSteps guard fires after the limit', /Step limit reached/.test(err4) && mock4.bodies.length === 1, err4.slice(0, 80));
   await mock4.close();
+
+  // 5. Permission policy: a denied call never reaches the shell, and the model is
+  //    told so instead of the loop hanging.
+  const mock5 = await startMock((_body, index, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    if (index === 0) {
+      toolUseReply(res, 'toolu_deny_1', 'run_command', { command: 'Format-Volume -DriveLetter C' });
+      return;
+    }
+    textReply(res, 'understood');
+  });
+  const events5: any[] = [];
+  await makeAgent(mock5.port, 3, events5, { policy: { default: 'deny', rules: [] } }).send('wipe the disk');
+  const denied5 = events5.filter((e) => e.type === 'tool_denied');
+  const result5 = (mock5.bodies[1]?.messages ?? [])
+    .flatMap((m: any) => (Array.isArray(m.content) ? m.content : []))
+    .find((b: any) => b?.type === 'tool_result');
+  check(
+    'policy deny stops the call before it runs',
+    denied5.length === 1 && result5?.is_error === true && /DENIED by policy/.test(String(result5?.content)),
+    String(result5?.content).slice(0, 80)
+  );
+  check(
+    'the loop continues after a denial',
+    /understood/.test(events5.filter((e) => e.type === 'delta').map((e) => e.text).join('')),
+    events5.map((e) => e.type).join(',')
+  );
+  await mock5.close();
+
+  // 6. A transient 503 is retried with backoff instead of failing the request.
+  const mock6 = await startMock((_body, index, res) => {
+    if (index === 0) {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'mock overloaded' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    textReply(res, 'back online');
+  });
+  const events6: any[] = [];
+  await makeAgent(mock6.port, 2, events6, { maxRetries: 1 }).send('hello');
+  check(
+    'transient 503 is retried and then succeeds',
+    events6.some((e) => e.type === 'retry') &&
+      /back online/.test(events6.filter((e) => e.type === 'delta').map((e) => e.text).join('')) &&
+      mock6.bodies.length === 2 &&
+      !events6.some((e) => e.type === 'error'),
+    `${mock6.bodies.length} calls, ${events6.map((e) => e.type).join(',')}`
+  );
+  await mock6.close();
+
+  // 7. Denial guard: three identical denials stop the model from retrying forever.
+  const mock7 = await startMock((_body, index, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    toolUseReply(res, `toolu_loop_${index}`, 'run_command', { command: 'Write-Output loop' });
+  });
+  const events7: any[] = [];
+  await makeAgent(mock7.port, 6, events7, { policy: { default: 'deny', rules: [] } }).send('loop forever');
+  const blocked7 = events7.filter((e) => e.type === 'tool_end' && /^NOT RUN/.test(String(e.text)));
+  check(
+    'denial guard stops a retry loop',
+    blocked7.length >= 1 && events7.filter((e) => e.type === 'tool_denied').length === 3,
+    `blocked=${blocked7.length} denied=${events7.filter((e) => e.type === 'tool_denied').length}`
+  );
+  await mock7.close();
 
   console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
   process.exitCode = failures === 0 ? 0 : 1;
