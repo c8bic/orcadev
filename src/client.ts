@@ -8,6 +8,9 @@ export interface ClientConfig {
   proxy?: string;
 }
 
+/** SecretStorage key shared by the command palette and the first-run onboarding. */
+export const CREDENTIAL_KEY = 'orcaDev.credential';
+
 const FALLBACK_MODELS = [
   'claude-sonnet-5-5',
   'claude-opus-5-5',

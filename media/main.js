@@ -118,6 +118,65 @@ function addNotice(text, kind) {
   scrollDown();
 }
 
+// ---------- first-run engine onboarding: key, then model ----------
+let onboardState = null;
+
+function onboardWrap(title, detail) {
+  const wrap = el('div', 'onboard');
+  wrap.appendChild(el('div', 'title', title));
+  if (detail) wrap.appendChild(el('div', 'detail', detail));
+  logEl.appendChild(wrap);
+  scrollDown();
+  return wrap;
+}
+
+function addKeyCard() {
+  const wrap = onboardWrap('Welcome to OrcaDev', 'Pick the engine: your API key, then the model.');
+  const input = el('input');
+  input.type = 'password';
+  input.placeholder = 'sk-ant-api03-...';
+  wrap.appendChild(input);
+  const actions = el('div', 'actions');
+  const save = el('button', 'primary', 'Save key');
+  save.addEventListener('click', () => {
+    const key = input.value.trim();
+    if (!key) return;
+    save.disabled = true;
+    post({ type: 'onboardKey', key });
+  });
+  const skip = el('button', 'ghost', 'Skip for now');
+  skip.addEventListener('click', () => post({ type: 'onboardSkip' }));
+  actions.appendChild(save);
+  actions.appendChild(skip);
+  wrap.appendChild(actions);
+  input.focus();
+}
+
+function addModelCard(models, current) {
+  document.querySelectorAll('.onboard').forEach((n) => n.remove());
+  const wrap = onboardWrap('Choose the model', 'Live /v1/models list, curated fallback when the API is unreachable.');
+  const sel = el('select');
+  (models || []).forEach((id) => {
+    const o = el('option');
+    o.value = id;
+    o.textContent = id;
+    if (id === current) o.selected = true;
+    sel.appendChild(o);
+  });
+  wrap.appendChild(sel);
+  const actions = el('div', 'actions');
+  const use = el('button', 'primary', 'Use this model');
+  use.addEventListener('click', () => {
+    use.disabled = true;
+    post({ type: 'onboardModel', model: sel.value });
+  });
+  const skip = el('button', 'ghost', 'Skip for now');
+  skip.addEventListener('click', () => post({ type: 'onboardSkip' }));
+  actions.appendChild(use);
+  actions.appendChild(skip);
+  wrap.appendChild(actions);
+}
+
 function addHint() {
   const wrap = el('div', 'hint');
   wrap.appendChild(document.createTextNode('No API key yet. Run the command: '));
@@ -202,7 +261,17 @@ window.addEventListener('message', (event) => {
   switch (m.type) {
     case 'init':
       modelEl.textContent = m.model || '—';
-      if (!m.hasCredential) addHint();
+      document.querySelectorAll('.onboard').forEach((n) => n.remove());
+      if (m.needsOnboarding && !m.hasCredential) {
+        onboardState = 'key';
+        addKeyCard();
+      } else if (m.needsOnboarding && m.hasCredential) {
+        onboardState = 'model';
+        post({ type: 'onboardModelsRequest' });
+      } else {
+        onboardState = null;
+        if (!m.hasCredential) addHint();
+      }
       break;
 
     case 'root':
@@ -288,11 +357,28 @@ window.addEventListener('message', (event) => {
       setBusy(false);
       break;
 
+    case 'onboardModels':
+      onboardState = 'model';
+      addModelCard(m.models, m.current);
+      break;
+
+    case 'onboardError': {
+      const wrap = document.querySelector('.onboard');
+      if (wrap) {
+        wrap.appendChild(el('div', 'detail', String(m.text || '')));
+        const btn = wrap.querySelector('button.primary');
+        if (btn) btn.disabled = false;
+      }
+      break;
+    }
+
     case 'reset':
       logEl.textContent = '';
       toolCards.clear();
       assistant = null;
       setBusy(false);
+      if (onboardState === 'key') addKeyCard();
+      else if (onboardState === 'model') post({ type: 'onboardModelsRequest' });
       break;
   }
 });

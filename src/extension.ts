@@ -1,10 +1,9 @@
 // extension.ts -- activation, commands, credential resolution.
 import * as vscode from 'vscode';
 import { ChatView, Auth } from './chatView';
-import { listModels } from './client';
+import { listModels, CREDENTIAL_KEY } from './client';
 import { killAllProcesses } from './tools';
 
-const CREDENTIAL_KEY = 'orcaDev.credential';
 let chatView: ChatView | undefined;
 
 /**
@@ -83,6 +82,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!pick) return;
 
     await cfg.update('model', pick, vscode.ConfigurationTarget.Global);
+    await context.globalState.update('orcadev.onboarded', true);
     await chatView?.refresh();
     void vscode.window.showInformationMessage(`OrcaDev: model ${pick}`);
   });

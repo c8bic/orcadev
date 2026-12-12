@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- First-run onboarding: the panel asks for the engine up front — an API key (stored in SecretStorage, never in settings), then a model picked from the live `/v1/models` list (curated fallback when the API is unreachable). The choice is persisted, "Skip for now" is always available, and the question is never repeated on later launches.
+- Reliable process-tree kill on Windows: `taskkill /T /F` snapshots the tree once and misses grandchildren born during the kill (or orphaned under the dead wrapper). `killTree` now also sweeps the parent chain via CIM in two delayed passes, so `bash_output kill: true` and **Stop** really leave nothing behind — the smoke kill check and live background-shell Stop are green again.
+- `docs/VISION.md` and `docs/REPORT-0.5.0.md` now live inside the repository; the README/CHANGELOG references resolve for anyone who clones.
+- Repository moved to `github.com/c8bic/orcadev`; marketplace publisher id `c8bic` (display name "c8bic labs").
+
 ## 0.5.0
 
 - Back to twelve tools, the ceiling `docs/VISION.md` (TT-1 / TT-3) sets: `read_file`, `list_dir`, `glob`, `grep`, `search_codebase`, `edit_file`, `multi_edit`, `write_file`, `todo_write`, `run_command`, `bash_output`, `web_fetch`. Folding tools together made the model guess which mode a call wanted; each tool now has one job and a schema that says so.

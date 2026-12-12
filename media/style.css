@@ -254,3 +254,35 @@ button.send:disabled { opacity: 0.5; cursor: default; }
   border-left-color: #d0a24c;
 }
 
+/* --- first-run engine onboarding --- */
+
+.onboard {
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onboard .title { font-weight: 600; }
+.onboard .detail { font-family: var(--mono); font-size: 11.5px; color: var(--muted); white-space: pre-wrap; }
+.onboard .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.onboard input,
+.onboard select {
+  width: 100%;
+  background: var(--vscode-input-background, #22212a);
+  color: var(--vscode-input-foreground, var(--fg));
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.onboard input:focus,
+.onboard select:focus { border-color: var(--accent); }
+

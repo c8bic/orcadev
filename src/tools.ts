@@ -829,6 +829,19 @@ interface Running {
 
 const running = new Set<Running>();
 
+/** Kills every process whose parent chain leads to pid, even if pid is already dead. */
+function sweepDescendants(pid: number): void {
+  const ps =
+    '$p=@{}; Get-CimInstance Win32_Process | ForEach-Object { $p[[int]$_.ProcessId]=[int]$_.ParentProcessId }; ' +
+    `$kill=@(${pid}); $more=$true; while($more){ $more=$false; foreach($k in $p.Keys){ if($kill -contains $p[$k] -and $kill -notcontains $k){ $kill+=$k; $more=$true } } }; ` +
+    'foreach($k in $kill){ taskkill /pid $k /F 2>$null | Out-Null }';
+  try {
+    cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true }).on('error', () => undefined);
+  } catch {
+    /* best effort */
+  }
+}
+
 function killTree(child: cp.ChildProcess): void {
   if (!child.pid) return;
   if (process.platform === 'win32') {
@@ -836,6 +849,11 @@ function killTree(child: cp.ChildProcess): void {
       cp.spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => undefined);
     } catch {
       /* nothing else to do */
+    }
+    // taskkill /T snapshots the tree once: grandchildren born during the kill, or
+    // orphaned under the dead wrapper, survive it. Sweep the parent chain twice.
+    for (const delay of [400, 1200]) {
+      setTimeout(() => sweepDescendants(child.pid!), delay);
     }
     return;
   }

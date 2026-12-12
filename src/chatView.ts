@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { Agent } from './agent';
-import { createClient } from './client';
+import { createClient, listModels, CREDENTIAL_KEY } from './client';
 import { buildSystemPrompt } from './prompt';
 import { ApprovalRequest, ApprovalAnswer, DiffPreview, PermissionGrantOption, ToolHost } from './tools';
 import { PermissionAction, PermissionPolicy, PermissionRule, parseRules } from './permissions';
@@ -89,7 +89,12 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
     // Settings were re-read: let previously reported problems be reported again.
     this.warned.clear();
     this.contextSnapshot = await this.snapshotFiles(cfg.get<number>('contextFiles') ?? 40);
-    this.post({ type: 'init', model, hasCredential: !!auth.apiKey });
+    this.post({
+      type: 'init',
+      model,
+      hasCredential: !!auth.apiKey,
+      needsOnboarding: !this.ctx.globalState.get<boolean>('orcadev.onboarded')
+    });
   }
 
   newSession(): void {
@@ -292,7 +297,50 @@ export class ChatView implements vscode.WebviewViewProvider, ToolHost {
       case 'setKey':
         await vscode.commands.executeCommand('orcaDev.setApiKey');
         break;
+
+      case 'onboardKey': {
+        const key = String(m.key ?? '').trim();
+        if (key.length < 10) {
+          this.post({ type: 'onboardError', text: 'Key looks too short.' });
+          break;
+        }
+        await this.ctx.secrets.store(CREDENTIAL_KEY, key);
+        await this.refresh(true);
+        await this.sendModelOptions();
+        break;
+      }
+
+      case 'onboardModelsRequest':
+        await this.sendModelOptions();
+        break;
+
+      case 'onboardModel': {
+        const model = String(m.model ?? '').trim();
+        if (!model) break;
+        await vscode.workspace.getConfiguration('orcaDev').update('model', model, vscode.ConfigurationTarget.Global);
+        await this.ctx.globalState.update('orcadev.onboarded', true);
+        await this.refresh();
+        this.post({ type: 'notice', text: `Engine set: ${model}` });
+        break;
+      }
+
+      case 'onboardSkip':
+        await this.ctx.globalState.update('orcadev.onboarded', true);
+        await this.refresh();
+        break;
     }
+  }
+
+  /** Model options for the first-run engine picker: live list, curated fallback. */
+  private async sendModelOptions(): Promise<void> {
+    const cfg = vscode.workspace.getConfiguration('orcaDev');
+    const auth = await this.getAuth();
+    const models = await listModels({
+      apiKey: auth.apiKey,
+      baseURL: cfg.get<string>('baseUrl') || 'https://api.anthropic.com',
+      proxy: cfg.get<string>('proxy') || undefined
+    });
+    this.post({ type: 'onboardModels', models, current: cfg.get<string>('model') || 'claude-sonnet-5-5' });
   }
 
   private async showDiff(ctx: vscode.ExtensionContext, d: DiffPreview): Promise<void> {
