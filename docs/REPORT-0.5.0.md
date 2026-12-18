@@ -5,7 +5,7 @@
 | Версия | **0.5.0** (`package.json`, `CHANGELOG.md`) |
 | Коммит | `4d2191d` — «OrcaDev 0.5.0: twelve tools, permission matrix, background shells» |
 | Предыдущий коммит | `579e736` — «OrcaDev 0.3.0: AI coding agent panel for VS Code» |
-| Репозиторий | `C:\Users\Vlad&Anna\orcadev` (github.com/PoSeIDoN-05/orcadev) |
+| Репозиторий | `<USERPROFILE>\orcadev` (github.com/c8bic/orcadev) |
 | Дата отчёта | 02.12.2026 |
 | Объём коммита | 20 файлов, **+3907 / −221** |
 | Итог | все офлайн-проверки зелёные (196 PASS, 0 FAIL, 2 SKIP), рабочее дерево чистое |
@@ -175,7 +175,7 @@
 строк, и непонятно, на какой проверке он встал. Для диагностики — `Start-Process … -RedirectStandardOutput`
 и чтение лога «на ходу»: сразу стало видно, что smoke прошёл все 45 проверок.
 
-**3. `&` в пути пользователя** (`C:\Users\Vlad&Anna\…`) ломает вызовы через `npm run` в этой
+**3. `&` в пути пользователя** (`<USERPROFILE>\…`) ломает вызовы через `npm run` в этой
 машине. Поэтому в `package.json` все скрипты специально написаны как `node node_modules\…`, а не
 `tsc`/`esbuild` из PATH.
 
